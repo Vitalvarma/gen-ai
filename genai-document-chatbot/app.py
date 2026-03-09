@@ -1,3 +1,4 @@
+from pinecone import Pinecone
 import streamlit as st
 import os
 import tempfile
@@ -5,12 +6,10 @@ from dotenv import load_dotenv
 
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_huggingface import HuggingFaceEmbeddings
+from langchain_huggingface import HuggingFaceEmbeddings, HuggingFacePipeline
 from langchain_pinecone import PineconeVectorStore
-from langchain.chains import RetrievalQA
-from langchain_community.llms import HuggingFaceHub
-
-from pinecone import Pinecone
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.runnables import RunnableParallel, RunnableMap
 
 load_dotenv()
 
@@ -53,22 +52,40 @@ if uploaded_file:
         pinecone_api_key=os.getenv("PINECONE_API_KEY")
     )
 
-    # LLM
-    llm = HuggingFaceHub(
-        repo_id="google/flan-t5-base",
-        model_kwargs={"temperature":0.5}
+    # LLM - Using HuggingFacePipeline to run locally (no API token required)
+    llm = HuggingFacePipeline.from_model_id(
+        model_id="google/flan-t5-base",
+        task="text-generation",
+        pipeline_kwargs={"temperature": 0.5, "max_new_tokens": 512}
     )
 
-    # QA Chain
-    qa = RetrievalQA.from_chain_type(
-        llm=llm,
-        retriever=vectorstore.as_retriever()
+    # Define prompt template
+    prompt = ChatPromptTemplate.from_template("""Answer the following question based only on the provided context:
+
+Context: {context}
+Question: {question}
+
+Provide a detailed answer based on the context.""")
+
+    # Helper function to format documents
+    def format_docs(docs):
+        return "\n\n".join(doc.page_content for doc in docs)
+    
+    # Create the chain using LCEL (LangChain Expression Language)
+    retrieve_and_answer = (
+        RunnableMap({
+            "context": lambda x: format_docs(vectorstore.as_retriever().invoke(x["question"])),
+            "question": lambda x: x["question"]
+        })
+        | prompt
+        | llm
     )
 
     query = st.text_input("Ask a question about the document")
 
     if query:
-        result = qa.invoke(query)
-        answer = result["result"]
+        result = retrieve_and_answer.invoke({"question": query})
+        answer = result
         st.write("### Answer")
         st.write(answer)
+
